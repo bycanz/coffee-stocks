@@ -130,10 +130,11 @@ def send_whatsapp(text):
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
                 body = r.read().decode(errors="replace")
-            print(f"sent to ...{phone[-4:]}: HTTP {r.status}")
-            if "ERROR" in body.upper():
+            reply = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()
+            reply = reply.replace(key, "***").replace(phone, "..." + phone[-4:])
+            print(f"CallMeBot reply for ...{phone[-4:]} (HTTP {r.status}): {reply[:400]}")
+            if not re.search(r"queued|sent", reply, re.I) or re.search(r"error|invalid|not", reply, re.I):
                 ok = False
-                print(body[:300])
         except Exception as e:
             ok = False
             print(f"failed for ...{phone[-4:]}: {e}")
