@@ -1,0 +1,24 @@
+name: Daily coffee stocks to WhatsApp
+
+on:
+  # Daily runs happen via the Claude desktop scheduled task.
+  # To run on GitHub instead, uncomment the schedule (17:20 UTC Mon–Fri;
+  # the script waits up to 2 h for ICE to publish) and add the
+  # COFFEE_RECIPIENTS secret.
+  # schedule:
+  #   - cron: "20 17 * * 1-5"
+  workflow_dispatch: {}   # "Run workflow" button for manual runs
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install xlrd
+      - run: python coffee_stocks.py --send
+        env:
+          COFFEE_RECIPIENTS: ${{ secrets.COFFEE_RECIPIENTS }}
