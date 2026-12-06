@@ -12,6 +12,7 @@ Needs:  pip install xlrd
 """
 import datetime as dt
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -93,17 +94,37 @@ def build_message(d, rep, prev):
     ])
 
 
+def parse_recipients(raw):
+    """Accept 'phone:key' entries separated by commas, semicolons or new lines.
+    Between phone and key, ':' '=' or whitespace all work."""
+    out, bad = [], []
+    for entry in re.split(r"[,;\n]+", raw):
+        entry = entry.strip().strip('"').strip("'").strip()
+        if not entry or entry.startswith("#"):
+            continue
+        m = re.fullmatch(r"(\+?[\d ()\-/]{6,})\s*[:=\s]\s*(\S+)", entry)
+        if m:
+            phone = "+" + re.sub(r"\D", "", m.group(1))
+            out.append((phone, m.group(2)))
+        else:
+            bad.append(entry)
+    return out, bad
+
+
 def send_whatsapp(text):
-    pairs = [p.strip() for p in os.environ.get("COFFEE_RECIPIENTS", "").split(",") if p.strip()]
+    raw = os.environ.get("COFFEE_RECIPIENTS", "")
     rfile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recipients.txt")
     if os.path.exists(rfile):
-        pairs += [l.strip() for l in open(rfile) if l.strip() and not l.strip().startswith("#")]
+        raw += "\n" + open(rfile).read()
+    pairs, bad = parse_recipients(raw)
+    for b in bad:
+        print(f"Skipping malformed recipient entry ({len(b)} chars, ends with '...{b[-2:]}'): "
+              "expected +<countrycode><number>:<apikey>")
     if not pairs:
-        print("No recipients configured (add phone:apikey lines to recipients.txt). Nothing sent.")
-        return True
+        print("No valid recipients configured. Nothing sent.")
+        return not bad
     ok = True
-    for pair in pairs:
-        phone, key = pair.rsplit(":", 1)
+    for phone, key in pairs:
         url = "https://api.callmebot.com/whatsapp.php?" + urllib.parse.urlencode(
             {"phone": phone, "text": text, "apikey": key})
         try:
