@@ -3,6 +3,7 @@
 Usage:
   python coffee_stocks.py              # print latest report
   python coffee_stocks.py --send       # wait for today's report, send via CallMeBot
+  python coffee_stocks.py --send --now # send the latest available report right away
   python coffee_stocks.py 20261204     # print report for a given day
 
 Recipients: recipients.txt next to this script, one phone:apikey per line
@@ -122,8 +123,9 @@ def send_whatsapp(text):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     send = "--send" in sys.argv
+    now = "--now" in sys.argv
 
-    if send:
+    if send and not now:
         # Wait for today's report: retry every 5 min for up to 2 h.
         today = dt.date.today()
         rep = None

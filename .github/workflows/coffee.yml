@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install xlrd
-      - run: python coffee_stocks.py --send
+      # Scheduled: wait for today's report. Manual: send latest report now.
+      - run: python coffee_stocks.py --send ${{ github.event_name == 'workflow_dispatch' && '--now' || '' }}
         env:
           COFFEE_RECIPIENTS: ${{ secrets.COFFEE_RECIPIENTS }}
