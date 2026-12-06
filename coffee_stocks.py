@@ -13,6 +13,7 @@ Email (optional): EMAIL_TO, SMTP_HOST, SMTP_USER, SMTP_PASSWORD
 Needs:  pip install xlrd
 """
 import datetime as dt
+import html
 import os
 import smtplib
 import re
@@ -148,7 +149,7 @@ def send_whatsapp(text):
     return ok
 
 
-def send_email(text, d, rep):
+def send_email(text, d, rep, html_body=None):
     """Send via SMTP if EMAIL_TO, SMTP_HOST, SMTP_USER, SMTP_PASSWORD are set.
     Returns None when email is not configured."""
     to = os.environ.get("EMAIL_TO", "").strip()
@@ -165,6 +166,8 @@ def send_email(text, d, rep):
     msg["To"] = to
     msg.set_content(text.replace("*", "") +
                     "\n\nSource: https://www.ice.com/report/293")
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
     try:
         if port == 465:
             server = smtplib.SMTP_SSL(host, port, timeout=60)
@@ -207,10 +210,25 @@ def main():
 
     _, prev = latest(d - dt.timedelta(days=1))
     msg = build_message(d, rep, prev)
-    print(msg)
+    try:
+        import market
+        m_text, m_html, m_short = market.build()
+    except Exception as e:  # market context is a bonus; never block the stock report
+        print(f"Market section failed: {type(e).__name__}: {e}")
+        m_text = m_html = m_short = ""
+    print(msg + "\n" + m_text)
     if not send:
         return
-    results = [r for r in (send_whatsapp(msg), send_email(msg, d, rep)) if r is not None]
+
+    e = html.escape
+    stock_html = "<p>" + "<br>".join(e(l.replace("*", "")) for l in msg.splitlines()) + "</p>"
+    email_html = ("<div style=\"font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:15px\">"
+                  + stock_html + m_html +
+                  '<p style="color:#888;font-size:12px">Sources: ICE report 293, Yahoo Finance, '
+                  "Open-Meteo, CFTC, Google News</p></div>")
+    results = [r for r in (send_whatsapp(msg + "\n" + m_short),
+                           send_email(msg + "\n" + m_text, d, rep, email_html))
+               if r is not None]
     if not results:
         print("Nothing configured to send to (no WhatsApp recipients, no email settings).")
     elif not any(results):
