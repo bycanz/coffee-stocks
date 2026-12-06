@@ -1,12 +1,10 @@
 name: Daily coffee stocks to WhatsApp
 
 on:
-  # Daily runs happen via the Claude desktop scheduled task.
-  # To run on GitHub instead, uncomment the schedule (17:20 UTC Mon–Fri;
-  # the script waits up to 2 h for ICE to publish) and add the
-  # COFFEE_RECIPIENTS secret.
-  # schedule:
-  #   - cron: "20 17 * * 1-5"
+  schedule:
+    # 17:20 UTC Mon–Fri (= 18:20 German winter time / 19:20 summer time).
+    # The script then waits until ICE publishes today's report (up to 2 h).
+    - cron: "20 17 * * 1-5"
   workflow_dispatch: {}   # "Run workflow" button for manual runs
 
 jobs:
