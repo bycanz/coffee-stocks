@@ -1,53 +1,59 @@
-"""Coffee market context: prices, currencies, weather alerts, fund positioning, headlines.
+"""Coffee market context, kept compact: prices, currencies, macro, climate,
+weather alerts, fund positioning, upcoming reports and headlines.
 
-Every section is fetched independently; a failing source is skipped, never fatal.
+Every source is fetched independently; a failing source is skipped, never fatal.
 All sources are free and need no API key.
 """
 import datetime as dt
-import html
+import html as _html
 import json
+import os
 import re
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
 UA = {"User-Agent": "Mozilla/5.0 (coffee-stocks report)"}
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Growing regions to watch. heat = daily max (°C) that counts as heat stress.
+# Growing regions: name, lat, lon, heat threshold °C, check flowering drought (Brazil, Sep–Nov)
 REGIONS = [
-    # name, lat, lon, heat threshold, check dry season (Brazil flowering Sep–Nov)
-    ("Sul de Minas (BR)",       -21.55, -45.43, 33, True),
-    ("Cerrado Mineiro (BR)",    -18.94, -46.99, 33, True),
-    ("Espírito Santo (BR)",     -18.71, -40.40, 36, True),
-    ("Central Highlands (VN)",   12.67, 108.04, 36, False),
-    ("Huila (CO)",                1.85, -76.05, 33, False),
-    ("Copán (HN)",               14.77, -88.78, 33, False),
-    ("Uganda (Masaka)",          -0.33,  31.73, 36, False),
+    ("Sul de Minas",      -21.55, -45.43, 33, True),
+    ("Cerrado Mineiro",   -18.94, -46.99, 33, True),
+    ("Espírito Santo",    -18.71, -40.40, 36, True),
+    ("Vietnam Highlands",  12.67, 108.04, 36, False),
+    ("Huila (CO)",          1.85, -76.05, 33, False),
+    ("Copán (HN)",         14.77, -88.78, 33, False),
+    ("Uganda",             -0.33,  31.73, 36, False),
 ]
 
+# Specific price drivers first (max 2 headlines each), then general coffee-market news.
 NEWS_QUERIES = [
+    "Conab coffee OR USDA coffee forecast",
+    "coffee EUDR OR coffee tariff Brazil",
+    "coffee leaf rust OR coffee frost OR coffee drought",
+    "coffee exports Cecafe OR Vietnam coffee exports OR Colombia coffee production",
     "arabica OR robusta coffee prices",
     "coffee futures",
-    "coffee harvest Brazil OR Vietnam OR Colombia",
 ]
 NEWS_SKIP = re.compile(r"market (size|to 20|report|research|outlook)|CAGR|forecast to 20|"
-                       r"industry analysis|press release|recipe|starbucks|caf[eé] near",
-                       re.I)
+                       r"industry analysis|press release|recipe|starbucks|caf[eé] near|"
+                       r"prices today|product prices|shares|stock price|valuation|fair value|"
+                       r"\((?:NASDAQ|NYSE|OTC\w*):|hub\b|brand|launch|opens|caf[eé] chain", re.I)
 NEWS_KEEP = re.compile(r"coffee|arabica|robusta|caf[eé]", re.I)
 
 
-def _get(url, timeout=30):
+def _get(url, timeout=30, tries=3):
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
-
-
-def _pct(a, b):
-    return (a / b - 1) * 100 if b else 0.0
-
-
-def _sign(x, digits=1):
-    return f"{'+' if x >= 0 else '−'}{_de(abs(x), digits)}"
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except Exception:
+            if attempt == tries - 1:
+                raise
+            time.sleep(5 * (attempt + 1))
 
 
 def _de(x, digits=2):
@@ -56,59 +62,99 @@ def _de(x, digits=2):
     return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-# ---------------------------------------------------------------- prices / FX
+def _pc(x):
+    return f"{'+' if x >= 0 else '−'}{_de(abs(x), 1)}%"
 
-def _yahoo_closes(symbol):
+
+# ---------------------------------------------------------------- prices / FX / macro
+
+def _quote(symbol):
+    """Return (last, day %, week %) from Yahoo Finance daily closes."""
     data = json.loads(_get(
         f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}"
         "?range=1mo&interval=1d"))
     res = data["chart"]["result"][0]
     closes = [c for c in res["indicators"]["quote"][0]["close"] if c is not None]
     price = res["meta"].get("regularMarketPrice") or closes[-1]
-    if closes and abs(closes[-1] - price) > 1e-9:
-        closes.append(price)  # today's price not yet in daily closes
-    return closes
-
-
-def _changes(closes):
+    if abs(closes[-1] - price) > 1e-9:
+        closes.append(price)
     last = closes[-1]
-    day = _pct(last, closes[-2]) if len(closes) >= 2 else 0.0
-    week = _pct(last, closes[-6]) if len(closes) >= 6 else _pct(last, closes[0])
+    day = (last / closes[-2] - 1) * 100
+    week = (last / closes[max(0, len(closes) - 6)] - 1) * 100
     return last, day, week
 
 
-def prices():
-    lines = []
-    try:
-        last, day, week = _changes(_yahoo_closes("KC=F"))
-        flag = " ⚠️ big move" if abs(day) >= 3 or abs(week) >= 7 else ""
-        lines.append(f"☕ Arabica (KC): {_de(last)} ¢/lb ({_sign(day)}% day, {_sign(week)}% week){flag}")
-    except Exception as e:
-        lines.append(f"☕ Arabica price unavailable ({type(e).__name__})")
+def market_lines():
+    """Compact price lines + list of short signal notes."""
+    lines, signals = [], []
 
-    for sym, label, big_day, big_week, note in [
-        ("BRL=X", "USD/BRL", 1.0, 3.0, "Brazilian real"),
-        ("COP=X", "USD/COP", 1.5, 4.0, "Colombian peso"),
+    try:
+        p, d, w = _quote("KC=F")
+        lines.append(f"📈 Arabica {_de(p)} ¢/lb ({_pc(d)} d, {_pc(w)} w)")
+        if abs(d) >= 3 or abs(w) >= 7:
+            signals.append(f"big arabica move ({_pc(d)} d, {_pc(w)} w)")
+    except Exception:
+        lines.append("📈 Arabica: n/a")
+
+    fx = []
+    for sym, label, digits, big_d, big_w, name in [
+        ("BRL=X", "BRL", 2, 1.0, 3.0, "real"),
+        ("COP=X", "COP", 0, 1.5, 4.0, "peso"),
     ]:
         try:
-            last, day, week = _changes(_yahoo_closes(sym))
-            line = f"💱 {label}: {_de(last)} ({_sign(day)}% day, {_sign(week)}% week)"
-            if abs(day) >= big_day or abs(week) >= big_week:
-                move = day if abs(day) >= big_day else week
-                if move >= 0:  # more local currency per dollar = weaker currency
-                    line += f" ⚠️ {note} weaker → farmers sell more, usually bearish"
-                else:
-                    line += f" ⚠️ {note} stronger → farmers hold back, usually bullish"
-            lines.append(line)
-        except Exception as e:
-            lines.append(f"💱 {label} unavailable ({type(e).__name__})")
-    return lines
+            p, d, w = _quote(sym)
+            fx.append(f"{label} {_de(p, digits)} ({_pc(d)} d, {_pc(w)} w)")
+            if abs(d) >= big_d or abs(w) >= big_w:
+                move = d if abs(d) >= big_d else w
+                signals.append(f"{name} weaker → more selling, bearish" if move > 0
+                               else f"{name} stronger → less selling, bullish")
+        except Exception:
+            fx.append(f"{label} n/a")
+
+    macro = []
+    for sym, label, digits, unit, big_d, why_up, why_down in [
+        ("DX-Y.NYB", "USD idx", 1, "", 0.8, "strong dollar, bearish", "weak dollar, bullish"),
+        ("CL=F", "Oil", 2, " $", 3.0, "oil up, costs/funds bullish", "oil down, bearish"),
+    ]:
+        try:
+            p, d, w = _quote(sym)
+            macro.append(f"{label} {_de(p, digits)}{unit} ({_pc(d)} d)")
+            if abs(d) >= big_d:
+                signals.append(why_up if d > 0 else why_down)
+        except Exception:
+            macro.append(f"{label} n/a")
+
+    lines.append("💱 USD/" + " · ".join(fx) + " · " + " · ".join(macro))
+    return lines, signals
 
 
-# ---------------------------------------------------------------- weather
+# ---------------------------------------------------------------- climate (ENSO)
 
-def weather(today=None):
-    today = today or dt.date.today()
+def enso():
+    """NOAA ENSO status, e.g. 'El Niño Advisory – strong El Niño likely through JFM 2027'."""
+    try:
+        raw = _get("https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/"
+                   "enso_advisory/ensodisc.shtml").decode("utf-8", "replace")
+        t = _html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw)))
+        status = re.search(r"ENSO Alert System Status:\s*(.+?)\s+Synopsis:", t)
+        syn = re.search(r"Synopsis:\s*(.+?\.)\s", t)
+        status = status.group(1).strip() if status else "n/a"
+        hint = ""
+        if "El Niño" in status and "Not Active" not in status:
+            hint = " (drought risk Vietnam/Indonesia)"
+        elif "La Niña" in status:
+            hint = " (dry risk southern Brazil)"
+        out = f"🌍 {status}"
+        if syn:  # first clause of NOAA's synopsis, e.g. "El Niño continues to strengthen"
+            out += ": " + re.split(r"[,;.]", syn.group(1))[0].strip()
+        return out + hint
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- weather alerts
+
+def weather(today):
     lat = ",".join(str(r[1]) for r in REGIONS)
     lon = ",".join(str(r[2]) for r in REGIONS)
     url = ("https://api.open-meteo.com/v1/forecast?"
@@ -117,8 +163,8 @@ def weather(today=None):
            "&past_days=14&forecast_days=7&timezone=auto")
     try:
         data = json.loads(_get(url))
-    except Exception as e:
-        return [f"Weather data unavailable ({type(e).__name__})"]
+    except Exception:
+        return ["n/a"]
     if isinstance(data, dict):
         data = [data]
 
@@ -128,143 +174,127 @@ def weather(today=None):
         dates = [dt.date.fromisoformat(x) for x in days["time"]]
         fut = [i for i, x in enumerate(dates) if x >= today]
         past = [i for i, x in enumerate(dates) if x < today]
-        tmin = days["temperature_2m_min"]
-        tmax = days["temperature_2m_max"]
-        rain = days["precipitation_sum"]
-
+        tmin, tmax, rain = (days["temperature_2m_min"], days["temperature_2m_max"],
+                            days["precipitation_sum"])
+        parts = []
         cold = [(tmin[i], dates[i]) for i in fut if tmin[i] is not None and tmin[i] <= 3]
         if cold:
             t, day = min(cold)
-            sev = "🥶 FROST" if t <= 0 else "🥶 Frost risk"
-            alerts.append(f"{sev} {name}: down to {_de(t, 1)} °C on {day:%d.%m.}")
-
+            parts.append(f"{'🥶 FROST' if t <= 0 else '🥶 frost risk'} {_de(t, 1)}°C {day:%d.%m.}")
         hot = [(tmax[i], dates[i]) for i in fut if tmax[i] is not None and tmax[i] >= heat]
         if hot:
             t, day = max(hot)
-            alerts.append(f"🔥 Heat {name}: up to {_de(t, 1)} °C on {day:%d.%m.}")
-
+            parts.append(f"🔥 {_de(t, 0)}°C {day:%d.%m.}")
         wet = [(rain[i], dates[i]) for i in fut if rain[i] is not None and rain[i] >= 50]
         week_rain = sum(rain[i] or 0 for i in fut)
         if wet:
             r, day = max(wet)
-            alerts.append(f"🌧 Heavy rain {name}: {r:.0f} mm on {day:%d.%m.} "
-                          f"({week_rain:.0f} mm in 7 days)")
+            parts.append(f"🌧 {r:.0f} mm {day:%d.%m.} ({week_rain:.0f} mm/7d)")
         elif week_rain >= 150:
-            alerts.append(f"🌧 Very wet {name}: {week_rain:.0f} mm expected in 7 days")
-
+            parts.append(f"🌧 {week_rain:.0f} mm/7d")
         if dry_check and today.month in (9, 10, 11):
             total = sum(rain[i] or 0 for i in past + fut)
             if total < 15:
-                alerts.append(f"🏜 Dry during flowering {name}: only {total:.0f} mm "
-                              "in the last 14 + next 7 days")
+                parts.append(f"🏜 dry in flowering ({total:.0f} mm/21d)")
+        if parts:
+            alerts.append(f"{name}: " + ", ".join(parts))
     return alerts
 
 
 # ---------------------------------------------------------------- fund positioning
 
-def positioning(today=None):
-    """Managed-money (hedge fund) net position in Coffee C, CFTC report.
-    Published Fridays; shown only in the Friday email."""
-    today = today or dt.date.today()
+def positioning(today):
+    """Managed-money net position in Coffee C (CFTC). Shown in the Friday email."""
     if today.weekday() != 4:
-        return []
+        return None
     url = ("https://publicreporting.cftc.gov/resource/72hh-3qpy.json?"
            + urllib.parse.urlencode({
                "$where": "cftc_contract_market_code='083731'",
                "$order": "report_date_as_yyyy_mm_dd DESC",
                "$limit": "2"}))
     try:
-        rows = json.loads(_get(url))
-        cur, prev = rows[0], rows[1]
+        cur, prev = json.loads(_get(url))[:2]
         net = int(cur["m_money_positions_long_all"]) - int(cur["m_money_positions_short_all"])
         pnet = int(prev["m_money_positions_long_all"]) - int(prev["m_money_positions_short_all"])
-        d = dt.date.fromisoformat(cur["report_date_as_yyyy_mm_dd"][:10])
-        side = "long (betting on higher prices)" if net >= 0 else "short (betting on lower prices)"
         chg = net - pnet
-        line = (f"🏦 Hedge funds (CFTC, {d:%d.%m.}): net {side} {_de(abs(net), 0)} contracts, "
-                f"{'+' if chg >= 0 else '−'}{_de(abs(chg), 0)} vs. last week")
+        out = (f"🏦 Funds net {'long' if net >= 0 else 'short'} {_de(abs(net), 0)} contracts "
+               f"({'+' if chg >= 0 else '−'}{_de(abs(chg), 0)} w/w)")
         if (net >= 0) != (pnet >= 0):
-            line += " ⚠️ funds switched sides"
-        return [line]
-    except Exception as e:
-        return [f"🏦 CFTC positioning unavailable ({type(e).__name__})"]
+            out += " ⚠️ switched sides"
+        return out
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- report calendar
+
+def upcoming_events(today, days=14):
+    try:
+        with open(os.path.join(HERE, "events.json")) as f:
+            events = json.load(f)
+    except Exception:
+        return None
+    soon = []
+    for ev in events:
+        d = dt.date.fromisoformat(ev["date"])
+        delta = (d - today).days
+        if 0 <= delta <= days:
+            when = "TODAY" if delta == 0 else ("tomorrow" if delta == 1 else f"in {delta} d")
+            soon.append(f"{ev['name']} {d:%d.%m.} ({when})")
+    return "📅 " + " · ".join(soon) if soon else None
 
 
 # ---------------------------------------------------------------- headlines
 
-def _norm(title):
-    return re.sub(r"[^a-z0-9 ]", "", title.lower())[:60]
-
-
-def headlines(limit=5):
+def headlines(limit=5, per_query=2):
     seen, sources, items = set(), set(), []
-    for window in ("1d", "2d"):
-        for q in NEWS_QUERIES:
-            url = ("https://news.google.com/rss/search?"
-                   + urllib.parse.urlencode({"q": f"{q} when:{window}", "hl": "en-US",
-                                             "gl": "US", "ceid": "US:en"}))
-            try:
-                root = ET.fromstring(_get(url))
-            except Exception:
+    for q in NEWS_QUERIES:
+        url = ("https://news.google.com/rss/search?"
+               + urllib.parse.urlencode({"q": f"{q} when:1d", "hl": "en-US",
+                                         "gl": "US", "ceid": "US:en"}))
+        try:
+            root = ET.fromstring(_get(url))
+        except Exception:
+            continue
+        taken = 0
+        for it in root.iter("item"):
+            if taken >= per_query or len(items) >= limit:
+                break
+            full = (it.findtext("title") or "").strip()
+            src = (it.findtext("source") or "").strip()
+            title = full[: -len(src) - 3] if src and full.endswith(" - " + src) else full
+            key = re.sub(r"[^a-z0-9 ]", "", title.lower())[:60]
+            if (not NEWS_KEEP.search(title) or NEWS_SKIP.search(title)
+                    or key in seen or src in sources):
                 continue
-            for it in root.iter("item"):
-                full = (it.findtext("title") or "").strip()
-                link = (it.findtext("link") or "").strip()
-                src = (it.findtext("source") or "").strip()
-                title = full
-                if src and full.endswith(" - " + src):
-                    title = full[: -len(src) - 3]
-                if not NEWS_KEEP.search(title) or NEWS_SKIP.search(title):
-                    continue
-                key = _norm(title)
-                if key in seen or src in sources:  # at most one headline per source
-                    continue
-                seen.add(key)
-                sources.add(src)
-                items.append({"title": title, "source": src, "link": link})
+            seen.add(key)
+            sources.add(src)
+            items.append({"title": title, "source": src,
+                          "link": (it.findtext("link") or "").strip()})
+            taken += 1
         if len(items) >= limit:
             break
-    return items[:limit]
+    return items
 
 
 # ---------------------------------------------------------------- assemble
 
 def build(today=None):
-    """Return (plain_text, html_text, short_text_for_whatsapp)."""
-    p = prices()
+    """Return (plain_lines, headlines, signals) — formatting is done by the caller."""
+    today = today or dt.date.today()
+    lines, signals = market_lines()
+    for extra in (positioning(today), enso(), upcoming_events(today)):
+        if extra:
+            lines.append(extra)
     w = weather(today)
-    c = positioning(today)
-    news = headlines()
-
-    text = ["", "📈 MARKET", *p, *c, "", "🌦 WEATHER ALERTS (next 7 days)"]
-    text += w or ["No unusual weather in the main growing regions."]
-    text += ["", "📰 HEADLINES"]
-    if news:
-        for n in news:
-            text.append(f"• {n['title']} – {n['source']}")
-    else:
-        text.append("No coffee headlines found today.")
-
-    e = html.escape
-    h = ["<h3>📈 Market</h3>", "<p>" + "<br>".join(e(x) for x in p + c) + "</p>",
-         "<h3>🌦 Weather alerts (next 7 days)</h3>",
-         "<p>" + "<br>".join(e(x) for x in (w or ["No unusual weather in the main growing regions."])) + "</p>",
-         "<h3>📰 Headlines</h3>"]
-    if news:
-        h.append("<ul>" + "".join(
-            f'<li><a href="{e(n["link"])}">{e(n["title"])}</a> – {e(n["source"])}</li>'
-            for n in news) + "</ul>")
-    else:
-        h.append("<p>No coffee headlines found today.</p>")
-
-    short = ["", *p, *c]
-    if w:
-        short += ["", *w]
-    if news:
-        short += ["", "📰 " + news[0]["title"]]
-    return "\n".join(text), "\n".join(h), "\n".join(short)
+    lines.append("🌦 " + ("; ".join(w) if w else "no weather alerts in main regions"))
+    if signals:
+        lines.append("⚠️ " + "; ".join(signals))
+    return lines, headlines(), signals
 
 
 if __name__ == "__main__":
-    t, _, _ = build()
-    print(t)
+    ls, news, _ = build()
+    print("\n".join(ls))
+    for n in news:
+        print(f"• {n['title']} – {n['source']}")

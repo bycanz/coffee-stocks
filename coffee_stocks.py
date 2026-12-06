@@ -89,14 +89,9 @@ def delta(a, b):
 
 def build_message(d, rep, prev):
     p = prev or {}
-    return "\n".join([
-        f"☕ *ICE Coffee \"C\" Stocks – {d:%d.%m.%Y}*",
-        "",
-        f"📦 Certified (in storage): {fmt(rep['certified'])}{delta(rep['certified'], p.get('certified'))}",
-        f"✅ Passed grading today: {fmt(rep['passed'])}",
-        f"❌ Failed grading today: {fmt(rep['failed'])}",
-        f"⏳ Pending grading: {fmt(rep['pending'])}{delta(rep['pending'], p.get('pending'))}",
-    ])
+    return (f"📦 ICE stocks: {fmt(rep['certified'])} certified{delta(rep['certified'], p.get('certified'))}"
+            f" · graded ✅ {fmt(rep['passed'])} ❌ {fmt(rep['failed'])}"
+            f" · ⏳ {fmt(rep['pending'])} pending{delta(rep['pending'], p.get('pending'))}")
 
 
 def parse_recipients(raw):
@@ -149,7 +144,7 @@ def send_whatsapp(text):
     return ok
 
 
-def send_email(text, d, rep, html_body=None):
+def send_email(text, d, rep, html_body=None, subject=None):
     """Send via SMTP if EMAIL_TO, SMTP_HOST, SMTP_USER, SMTP_PASSWORD are set.
     Returns None when email is not configured."""
     to = os.environ.get("EMAIL_TO", "").strip()
@@ -160,12 +155,11 @@ def send_email(text, d, rep, html_body=None):
         return None
     port = int(os.environ.get("SMTP_PORT", "587") or 587)
     msg = EmailMessage()
-    msg["Subject"] = (f"☕ Coffee stocks {d:%d.%m.%Y}: {fmt(rep['certified'])} certified, "
-                      f"{fmt(rep['pending'])} pending")
+    msg["Subject"] = subject or (f"☕ Coffee {d:%d.%m.%Y}: {fmt(rep['certified'])} certified, "
+                                 f"{fmt(rep['pending'])} pending")
     msg["From"] = os.environ.get("EMAIL_FROM", "").strip() or user
     msg["To"] = to
-    msg.set_content(text.replace("*", "") +
-                    "\n\nSource: https://www.ice.com/report/293")
+    msg.set_content(text.replace("*", ""))
     if html_body:
         msg.add_alternative(html_body, subtype="html")
     try:
@@ -210,24 +204,35 @@ def main():
 
     _, prev = latest(d - dt.timedelta(days=1))
     msg = build_message(d, rep, prev)
+    stock = msg
     try:
         import market
-        m_text, m_html, m_short = market.build()
+        m_lines, news, _ = market.build()
     except Exception as e:  # market context is a bonus; never block the stock report
         print(f"Market section failed: {type(e).__name__}: {e}")
-        m_text = m_html = m_short = ""
-    print(msg + "\n" + m_text)
+        m_lines, news = [], []
+
+    title = f"☕ Coffee {d:%d.%m.%Y}"
+    body = [stock, *m_lines]
+    text = "\n".join([title, "", *body, "", "📰 News"] + [f"• {n['title']} – {n['source']}" for n in news])
+    print(text)
     if not send:
         return
 
+    subject = f"☕ {d:%d.%m.}: {fmt(rep['certified'])} certified{delta(rep['certified'], (prev or {}).get('certified'))}"
+    if m_lines and m_lines[0].startswith("📈 "):
+        subject += " · " + m_lines[0][2:].strip()
     e = html.escape
-    stock_html = "<p>" + "<br>".join(e(l.replace("*", "")) for l in msg.splitlines()) + "</p>"
-    email_html = ("<div style=\"font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:15px\">"
-                  + stock_html + m_html +
-                  '<p style="color:#888;font-size:12px">Sources: ICE report 293, Yahoo Finance, '
-                  "Open-Meteo, CFTC, Google News</p></div>")
-    results = [r for r in (send_whatsapp(msg + "\n" + m_short),
-                           send_email(msg + "\n" + m_text, d, rep, email_html))
+    news_html = "".join(f'<li><a href="{e(n["link"])}">{e(n["title"])}</a> '
+                        f'<span style="color:#888">– {e(n["source"])}</span></li>' for n in news)
+    email_html = ('<div style="font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.6">'
+                  + "<br>".join(e(l) for l in body)
+                  + (f'<ul style="margin:8px 0 0;padding-left:18px">{news_html}</ul>' if news else "")
+                  + '<p style="color:#999;font-size:11px">ICE report 293 · Yahoo Finance · Open-Meteo · '
+                  "NOAA · CFTC · Google News · d = day, w = week</p></div>")
+    wa_text = "\n".join([f"*{title}*", *body] + [f"📰 {n['title']}" for n in news[:3]])
+    results = [r for r in (send_whatsapp(wa_text),
+                           send_email(text, d, rep, email_html, subject))
                if r is not None]
     if not results:
         print("Nothing configured to send to (no WhatsApp recipients, no email settings).")

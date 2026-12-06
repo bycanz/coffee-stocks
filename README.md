@@ -3,8 +3,10 @@
 Fetches ICE's Coffee "C" certified warehouse stock report
 (`https://www.ice.com/publicdocs/futures_us_reports/coffee/coffee_cert_stock_YYYYMMDD.xls`)
 and sends certified (in storage) / passed / failed / pending bag counts by email (and WhatsApp via CallMeBot),
-plus a market section (`market.py`): arabica price, USD/BRL and USD/COP, weather alerts for major
-growing regions, weekly CFTC hedge-fund positioning (Fridays) and coffee headlines.
+plus a compact market section (`market.py`): arabica price, USD/BRL, USD/COP, US dollar index,
+crude oil, NOAA El Niño/La Niña status, weather alerts for major growing regions, weekly CFTC
+hedge-fund positioning (Fridays), upcoming crop reports (`events.json`, edit to add dates) and
+coffee headlines.
 
 ```
 pip install xlrd
