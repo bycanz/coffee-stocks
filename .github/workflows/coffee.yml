@@ -21,3 +21,8 @@ jobs:
       - run: python coffee_stocks.py --send ${{ github.event_name == 'workflow_dispatch' && '--now' || '' }}
         env:
           COFFEE_RECIPIENTS: ${{ secrets.COFFEE_RECIPIENTS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}

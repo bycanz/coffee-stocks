@@ -13,5 +13,8 @@ python coffee_stocks.py --send     # wait for today's report, then send
 Recipients: `recipients.txt` next to the script (one `+49151...:APIKEY` per line, not committed),
 or env var `COFFEE_RECIPIENTS="+49151...:KEY,+49172...:KEY"`.
 
+Email (optional): repo secrets `EMAIL_TO`, `SMTP_HOST`, `SMTP_PORT` (default 587),
+`SMTP_USER`, `SMTP_PASSWORD`.
+
 Runs daily on GitHub Actions (Mon–Fri, 17:20 UTC, see `.github/workflows/coffee.yml`).
 Recipients come from the repo secret `COFFEE_RECIPIENTS`.
