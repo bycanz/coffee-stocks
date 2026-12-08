@@ -1,10 +1,14 @@
-"""Fetch ICE Coffee "C" certified warehouse stock report and send a WhatsApp summary.
+"""Fetch ICE Coffee "C" certified warehouse stock report and send it by email / WhatsApp.
 
 Usage:
-  python coffee_stocks.py              # print latest report
-  python coffee_stocks.py --send       # wait for today's report, send via CallMeBot
-  python coffee_stocks.py --send --now # send the latest available report right away
-  python coffee_stocks.py 20261204     # print report for a given day
+  python coffee_stocks.py                      # print latest report
+  python coffee_stocks.py 20261204             # print report for a given day
+  python coffee_stocks.py --target             # print the report day a scheduled run should send
+  python coffee_stocks.py --send --date 20261204   # send that day's report if it is published
+  python coffee_stocks.py --send --now         # send the latest available report right away
+
+Scheduled runs never wait: if the report is not out yet they exit quietly and a
+later run retries. With GITHUB_OUTPUT set, "sent=true|false" is written there.
 
 Recipients: recipients.txt next to this script, one phone:apikey per line
 (or env var COFFEE_RECIPIENTS="+49151...:123456,+49172...:654321")
@@ -178,24 +182,47 @@ def send_email(text, d, rep, html_body=None, subject=None):
         return False
 
 
+def target_day(now=None):
+    """Report day a scheduled run should send, in UTC. ICE publishes ~17:20-18:30 UTC.
+    Evening runs send today's report; runs before noon UTC (a delayed or catch-up run)
+    send the previous weekday's report."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    d = now.date()
+    if now.hour < 12:
+        d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:  # skip Sat/Sun
+        d -= dt.timedelta(days=1)
+    return d
+
+
+def set_output(**kv):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a") as f:
+            for k, v in kv.items():
+                f.write(f"{k}={v}\n")
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    args = [a for i, a in enumerate(sys.argv[1:], 1)
+            if not a.startswith("--") and sys.argv[i - 1] != "--date"]
     send = "--send" in sys.argv
     now = "--now" in sys.argv
 
+    if "--target" in sys.argv:
+        print(target_day().strftime("%Y%m%d"))
+        return
+
+    set_output(sent="false")
     if send and not now:
-        # Wait for today's report: retry every 5 min for up to 2 h.
-        today = dt.date.today()
-        rep = None
-        for _ in range(25):
-            rep = fetch(today)
-            if rep:
-                break
-            print("Report not published yet, retrying in 5 min...")
-            time.sleep(300)
+        if "--date" not in sys.argv:
+            sys.exit("--send needs --date YYYYMMDD or --now")
+        d = dt.datetime.strptime(sys.argv[sys.argv.index("--date") + 1], "%Y%m%d").date()
+        rep = fetch(d)
         if not rep:
-            sys.exit(f"No report for {today} (holiday?). Nothing sent.")
-        d = today
+            print(f"Report for {d:%d.%m.%Y} not published yet (or exchange holiday). "
+                  "Nothing sent; a later run will check again.")
+            return
     else:
         day = dt.datetime.strptime(args[0], "%Y%m%d").date() if args else dt.date.today()
         d, rep = latest(day)
@@ -238,6 +265,8 @@ def main():
         print("Nothing configured to send to (no WhatsApp recipients, no email settings).")
     elif not any(results):
         sys.exit(1)
+    else:
+        set_output(sent="true")
 
 
 if __name__ == "__main__":

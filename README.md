@@ -20,5 +20,6 @@ or env var `COFFEE_RECIPIENTS="+49151...:KEY,+49172...:KEY"`.
 Email (optional): repo secrets `EMAIL_TO`, `SMTP_HOST`, `SMTP_PORT` (default 587),
 `SMTP_USER`, `SMTP_PASSWORD`.
 
-Runs daily on GitHub Actions (Mon–Fri, 17:20 UTC, see `.github/workflows/coffee.yml`).
+Runs on GitHub Actions: every 20 min 17–21 UTC on weekdays plus a 06:15 UTC catch-up;
+each report is sent once (remembered via the Actions cache).
 Recipients come from the repo secret `COFFEE_RECIPIENTS`.
