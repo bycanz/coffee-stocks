@@ -7,7 +7,7 @@ on:
     - cron: "*/20 17-21 * * 1-5"
     # …and catch up next morning if every evening run was delayed or dropped.
     - cron: "15 6 * * 2-6"
-  workflow_dispatch: {}   # "Run workflow" button: sends the latest report right away
+  workflow_dispatch: {}   # "Run workflow" button: same as a timed run, never sends twice
 
 # One run at a time, so two runs can never send the same report.
 concurrency:
@@ -31,7 +31,6 @@ jobs:
 
       - name: Already sent?
         id: done
-        if: github.event_name == 'schedule'
         uses: actions/cache/restore@v4
         with:
           path: sent.txt
@@ -41,8 +40,7 @@ jobs:
         id: send
         if: steps.done.outputs.cache-hit != 'true'
         run: >
-          python coffee_stocks.py --send
-          ${{ github.event_name == 'workflow_dispatch' && '--now' || format('--date {0}', steps.target.outputs.date) }}
+          python coffee_stocks.py --send --date ${{ steps.target.outputs.date }}
         env:
           COFFEE_RECIPIENTS: ${{ secrets.COFFEE_RECIPIENTS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
@@ -52,10 +50,10 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
 
       - name: Remember it was sent
-        if: github.event_name == 'schedule' && steps.send.outputs.sent == 'true'
+        if: steps.send.outputs.sent == 'true'
         run: echo "${{ steps.target.outputs.date }}" > sent.txt
 
-      - if: github.event_name == 'schedule' && steps.send.outputs.sent == 'true'
+      - if: steps.send.outputs.sent == 'true'
         uses: actions/cache/save@v4
         with:
           path: sent.txt
